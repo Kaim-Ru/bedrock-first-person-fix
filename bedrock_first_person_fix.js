@@ -6,7 +6,7 @@
     description:
       'Adds an in-game accurate "Item 1st Person" option to the Bedrock Animation Mode dropdown.',
     icon: "videocam",
-    version: "1.0.0",
+    version: "1.1.0",
     min_version: "4.12.0",
     variant: "both",
     tags: ["Minecraft: Bedrock Edition", "Animation"],
@@ -22,12 +22,16 @@
   const PLAYER_ROOT_LIFT_IN_BLOCKS = 1 / 128;
   const PLAYER_BODY_PIVOT_HEIGHT = 24;
   const EYE_HEIGHT = PLAYER_EYE_HEIGHT_IN_BLOCKS * BLOCK_SIZE;
+  const PLAYER_Z = -BLOCK_SIZE;
   const ROOT_LIFT = PLAYER_ROOT_LIFT_IN_BLOCKS * BLOCK_SIZE;
   const BOUND_ROOT_OFFSET = [0, -PLAYER_BODY_PIVOT_HEIGHT, 0];
+  const HELD_ITEM_BONE = "rightitem";
 
   const HAND_FOV = 70;
   const CAMERA_NEAR_CLIP = 0.01;
   const CAMERA_LOOK_DISTANCE = BLOCK_SIZE;
+  const SCREEN_ASPECT_RATIO = 16 / 9;
+  const CENTER_BUTTON_ID = "center_first_person_button";
   const BEDROCK_EULER_ORDER = "ZYX";
   const MESSAGE_DURATION_MS = 3000;
 
@@ -70,9 +74,15 @@
       slot === "off_hand" ? "leftItem" : "rightItem",
   };
 
-  const SLOT_BINDING =
-    /^(q|query)\.item_slot_to_bone_name\(\s*(c|context)\.item_slot\s*\)$/i;
   const LITERAL_BINDING = /^['"](?<bone>[a-z_]\w*)['"]$/i;
+
+  const FIRST_PERSON_CAMERA = {
+    projection: "perspective",
+    position: [0, EYE_HEIGHT, PLAYER_Z],
+    target: [0, EYE_HEIGHT, PLAYER_Z + CAMERA_LOOK_DISTANCE],
+    fov: HAND_FOV,
+    aspect_ratio: SCREEN_ASPECT_RATIO,
+  };
 
   const toRadians = THREE.MathUtils.degToRad;
 
@@ -128,15 +138,17 @@
     const preview = Preview.selected;
     if (!preview) return;
 
-    const { enableRotate, enablePan, enableZoom } = preview.controls;
     activeView = {
       project: Project,
       preview,
-      savedControls: { enableRotate, enablePan, enableZoom },
+      savedNearClip: preview.camPers.near,
+      centerButton: document.getElementById(CENTER_BUTTON_ID),
       attachments: new Map(),
       savedMolang: overrideMolang(FIRST_PERSON_MOLANG),
     };
-    lockCamera();
+    setNearClip(preview, CAMERA_NEAR_CLIP);
+    activeView.centerButton?.addEventListener("click", centerCamera);
+    centerCamera();
     Animator.preview();
   }
 
@@ -146,8 +158,8 @@
 
     view.attachments.forEach(detach);
     restoreMolang(view.savedMolang);
-    Object.assign(view.preview.controls, view.savedControls);
-    view.preview.controls.update();
+    setNearClip(view.preview, view.savedNearClip);
+    view.centerButton?.removeEventListener("click", centerCamera);
 
     const leftFirstPerson =
       Project !== view.project ||
@@ -185,25 +197,14 @@
     added.forEach(({ key }) => delete globals[key]);
   }
 
-  function lockCamera() {
-    const { preview } = activeView;
-    const { camPers: camera, controls } = preview;
+  function setNearClip(preview, near) {
+    preview.camPers.near = near;
+    preview.camPers.updateProjectionMatrix();
+  }
 
-    if (preview.isOrtho) preview.setProjectionMode(false);
-    preview.camera.position.set(0, EYE_HEIGHT, 0);
-    controls.target.set(0, EYE_HEIGHT, CAMERA_LOOK_DISTANCE);
-
-    const { width, height } = preview.canvas.getBoundingClientRect();
-    Object.assign(camera, { fov: HAND_FOV, near: CAMERA_NEAR_CLIP, zoom: 1 });
-    if (width > 0 && height > 0) camera.aspect = width / height;
-    camera.updateProjectionMatrix();
-
-    Object.assign(controls, {
-      enableRotate: false,
-      enablePan: false,
-      enableZoom: false,
-    });
-    controls.update();
+  function centerCamera() {
+    if (!activeView) return;
+    activeView.preview.loadAnglePreset(FIRST_PERSON_CAMERA);
   }
 
   function rootGroups() {
@@ -212,32 +213,37 @@
     );
   }
 
-  function boundPlayerBone(group) {
-    const binding = group.bedrock_binding?.trim();
-    if (!binding) return null;
-    if (SLOT_BINDING.test(binding)) return "rightitem";
-    return binding.match(LITERAL_BINDING)?.groups.bone.toLowerCase() ?? null;
+  function boundPlayerBone(binding) {
+    const literalBone = binding
+      .match(LITERAL_BINDING)
+      ?.groups.bone.toLowerCase();
+    return playerBoneMatrices.has(literalBone) ? literalBone : HELD_ITEM_BONE;
   }
 
   function resolvePlacement(group) {
-    const boundBone = boundPlayerBone(group);
-    if (boundBone) {
+    const binding = group.bedrock_binding?.trim();
+    if (binding) {
       return {
-        boneMatrix: playerBoneMatrices.get(boundBone),
+        boneMatrix: playerBoneMatrices.get(boundPlayerBone(binding)),
         offset: BOUND_ROOT_OFFSET,
         replacesBone: false,
       };
     }
 
     const ownName = group.name.toLowerCase();
-    if (!group.bedrock_binding && playerBoneMatrices.has(ownName)) {
+    if (playerBoneMatrices.has(ownName)) {
       return {
         boneMatrix: playerBoneMatrices.get(ownName),
         offset: group.origin.map((n) => -n),
         replacesBone: true,
       };
     }
-    return null;
+
+    return {
+      boneMatrix: playerBoneMatrices.get(HELD_ITEM_BONE),
+      offset: NO_OFFSET,
+      replacesBone: false,
+    };
   }
 
   function snapshot(object) {
@@ -302,14 +308,13 @@
     if (!activeView) return;
 
     const model = Project.model_3d;
-    model.position.set(0, PLAYER_SCALE * ROOT_LIFT, 0);
+    model.position.set(0, PLAYER_SCALE * ROOT_LIFT, PLAYER_Z);
     model.quaternion.identity();
     model.scale.setScalar(PLAYER_SCALE);
 
     const placements = rootGroups()
       .filter((group) => group.mesh)
-      .map((group) => ({ group, placement: resolvePlacement(group) }))
-      .filter(({ placement }) => placement?.boneMatrix);
+      .map((group) => ({ group, placement: resolvePlacement(group) }));
     placements.forEach((item) => attachToPlayer(model, item));
 
     const placedGroups = new Set(placements.map(({ group }) => group));
@@ -427,10 +432,7 @@
       Codecs.bedrock.compile = compileWithoutPreviewPlacement;
 
       subscribe("display_animation_frame", placeOnPlayer);
-      subscribe("render_frame", () => {
-        syncView();
-        if (activeView) lockCamera();
-      });
+      subscribe("render_frame", syncView);
       subscribe("select_project", () => setTimeout(showProjectMode));
       subscribe("unselect_project", () => {
         if (activeView) deactivate();

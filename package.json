@@ -1,6 +1,6 @@
 {
   "name": "bedrock-first-person-fix",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "Blockbench plugin that adds an in-game accurate \"Item 1st Person\" option to the Bedrock Animation Mode dropdown.",
   "author": "KaimRu",
