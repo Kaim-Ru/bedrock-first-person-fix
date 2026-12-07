@@ -2,7 +2,7 @@
 
 A Blockbench plugin that shows Minecraft: Bedrock Edition attachables in first person the way the game renders them.
 
-This plugin adds Item 1st Person (Accurate) to the same Bedrock Animation Mode dropdown.
+This plugin adds Item 1st Person (Accurate) to the Bedrock Animation Mode dropdown.
 
 ## Install
 
